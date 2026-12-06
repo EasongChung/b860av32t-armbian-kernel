@@ -1,0 +1,109 @@
+name: build-kernel-6.12.120-ophub-ethfix
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # Native arm64 runner provided by GitHub for public repositories.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            dwarves rsync kmod cpio xz-utils zstd file
+
+      - name: Fetch vanilla kernel 6.12.120
+        run: |
+          curl -fsSL -o linux.tar.xz \
+            https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.120.tar.xz
+          tar xf linux.tar.xz
+          echo "KSRC=$PWD/linux-6.12.120" >> $GITHUB_ENV
+          echo "SHA7=${GITHUB_SHA::7}" >> $GITHUB_ENV
+
+      - name: Apply ophub config
+        run: |
+          cp config-6.12.120-ophub $KSRC/.config
+          cd $KSRC
+          make olddefconfig
+          echo "kernelrelease(bare)  = $(make -s kernelrelease)"
+          echo "kernelrelease(ophub) = $(make -s kernelrelease LOCALVERSION=-ophub)"
+
+      - name: Tune config (drop BTF only) and record key options
+        run: |
+          cd $KSRC
+          grep -E '^CONFIG_(MODULES|STMMAC|DWMAC|MESON|DEBUG_INFO)' .config | sort > /tmp/cfg-before.txt
+          scripts/config -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES
+          make olddefconfig
+          grep -E '^CONFIG_(MODULES|STMMAC|DWMAC|MESON|DEBUG_INFO)' .config | sort > /tmp/cfg-after.txt
+          echo "=== key config diff (before -> after) ==="
+          diff -u /tmp/cfg-before.txt /tmp/cfg-after.txt || true
+          echo "=== key config final ==="
+          cat /tmp/cfg-after.txt
+
+      - name: Verify and apply ethfix patch
+        run: |
+          cd $KSRC
+          P=$GITHUB_WORKSPACE/patches/0001-net-stmmac-dwmac-meson8b-rmii-mc-val.patch
+          patch -p1 --dry-run < $P
+          patch -p1 < $P
+          # v2 sanity: the probe-time re-apply comment must exist
+          grep -n "Registering the m250 divider/gate makes the common clock framework" \
+            drivers/net/ethernet/stmicro/stmmac/dwmac-meson8b.c
+          grep -n "amlogic,rmii-mc-val" \
+            drivers/net/ethernet/stmicro/stmmac/dwmac-meson8b.c
+
+      - name: Build Image and modules
+        run: |
+          cd $KSRC
+          make -j$(nproc) Image modules LOCALVERSION=-ophub
+
+      - name: Stage artifacts
+        run: |
+          cd $KSRC
+          OUT=$GITHUB_WORKSPACE/out
+          mkdir -p "$OUT"
+          REL=$(make -s kernelrelease LOCALVERSION=-ophub)
+          echo "final REL=$REL"
+          cp arch/arm64/boot/Image "$OUT/vmlinuz-$REL"
+          cp .config "$OUT/config-$REL"
+          cp System.map "$OUT/System.map-$REL"
+          make -s modules_install INSTALL_MOD_PATH="$OUT/modroot" LOCALVERSION=-ophub
+          cd "$OUT/modroot/lib/modules"
+          tar -czf "$OUT/modules-$REL.tar.gz" "$REL"
+          echo "=== modules tar top-level ==="
+          tar -tzf "$OUT/modules-$REL.tar.gz" | head -n 3
+
+      - name: Report
+        run: |
+          cd $GITHUB_WORKSPACE/out
+          ls -lh
+          file vmlinuz-*
+          strings vmlinuz-* | grep -m1 "Linux version 6.12" || true
+          echo "=== sizes (bytes) ==="
+          stat -c '%n %s' vmlinuz-* modules-*.tar.gz config-* System.map-*
+
+      - name: Compute artifact name
+        id: meta
+        run: echo "name=kernel-6.12.120-ophub-ethfix-r${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          path: |
+            out/vmlinuz-*
+            out/config-*
+            out/System.map-*
+            out/modules-*.tar.gz
+          retention-days: 30
+          if-no-files-found: error
