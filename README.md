@@ -18,6 +18,11 @@
 （MMC 计数器全 0，约 5 秒后 TX watchdog 超时）。把 `PRG_ETH0` 写成厂商完整值
 **`0x4BE04`** 后网卡完全正常（ping 15/15、1400B×30 零丢包、29 秒无 watchdog）。
 
+> 实测运行时读回的是 **`0x4BA04`**，不是 `0x4BE04`：驱动写入后，clk 框架会把
+> **bit10（REF 输出使能）清掉**，实际生效的是 `m250 div=4 + ADJ 延迟块`。
+> 也就是说 **bit10 并不是必需的**——这也解释了早期只写 `0x1E04`（div4+bit10、无 ADJ）
+> 为什么仍然不通。
+
 ## 补丁
 
 `patches/0001-net-stmmac-dwmac-meson8b-rmii-mc-val.patch`（+25 行，4 个 hunk）：
@@ -27,6 +32,8 @@
 - 写入点在 `stmmac_dvr_probe()` **成功返回之后**。原因：驱动把 `bit10` 与 ADJ 块
   注册成了 clk 框架的 gate/divider，probe 期间会按 RMII 配置重写 PRG；只有在
   probe 返回后再写一次，值才能稳定保留到 open/down/up 全过程。
+  注意 probe 之后 clk 框架仍会把 bit10 清掉，**读回 `0x4ba04` 是正常的**，
+  div=4 与 ADJ 块保留即可正常工作。
 
 板级 DTS 需要加一行：
 
@@ -94,9 +101,46 @@ b860av32t-armbian-kernel/
 与 `CONFIG_DEBUG_INFO` 无关。设备空间紧张时只取 `-image` 即可——补丁改的是**内建**
 驱动（`CONFIG_DWMAC_MESON=y`），不涉及导出符号，旧 modules 的 vermagic 不受影响。
 
+## 实测验证结果
+
+以下为新内核在这块板上的实测记录（原样保留）：
+
+| 项 | 结果 |
+|---|---|
+| `uname -r` | `6.12.120-ophub` |
+| dmesg `reset the dma` | **0 次** |
+| `PRG_ETH0` 读回 | **`0x4ba04`** |
+| eth0 | UP，DHCP `192.168.123.174/24` |
+| ping 网关 1400B×30 | 30/30，0% 丢包 |
+| ping 223.5.5.5 | 3/3，5.9 ms |
+| DNS | 正常 |
+| down/up 后再测 | 仍正常，PRG 仍 `0x4ba04` |
+| systemd 服务 | `disabled`（已彻底移除依赖） |
+
 ## 部署到设备
 
-> 以下操作在设备上手动执行，先备份。
+> 以下操作在设备上手动执行。推荐方式不会改动原内核，回滚成本最低。
+
+### 推荐：旁路内核，原内核完全不动
+
+把新内核放到独立目录，用 `/boot/uEnv.txt` 的 `LINUX=` 指向它：
+
+```sh
+mkdir -p /boot/ethfix
+cp vmlinuz-6.12.120-ophub /boot/ethfix/vmlinuz-ethfix
+sync
+```
+
+编辑 `/boot/uEnv.txt`，把 `LINUX=` 指向新文件：
+
+```ini
+LINUX=/ethfix/vmlinuz-ethfix
+```
+
+重启生效。**回滚只需把 `LINUX=` 改回 `/vmlinuz-6.12.120-ophub`**：原内核与
+`/usr/lib/modules/6.12.120-ophub` 一个字节都没动；U 盘拔下来插到 PC 上就能改。
+
+### 备选：直接覆盖原内核
 
 ```sh
 cp /boot/vmlinuz-6.12.120-ophub /boot/vmlinuz-6.12.120-ophub.bak
@@ -104,16 +148,20 @@ cp vmlinuz-6.12.120-ophub /boot/vmlinuz-6.12.120-ophub
 sync
 ```
 
-然后移除之前的临时绕过手段（`fixed-link` DTB 覆盖、写 `PRG_ETH0` 的 systemd oneshot），
+失败时用 `.bak` 覆盖回去。
+
+### 部署后确认
+
+先移除之前的临时绕过手段（`fixed-link` DTB 覆盖、写 `PRG_ETH0` 的 systemd oneshot），
 冷启动后确认：
 
 ```sh
-devmem 0xc8834540 32          # 期望 0x4be04（由驱动自己写入）
+devmem 0xc8834540 32          # 期望 0x4ba04（驱动写 0x4be04，bit10 被 clk 框架清掉）
 ip -br addr show eth0          # 期望拿到 DHCP 地址
 ping -c 3 223.5.5.5
 ```
 
-失败可用备份回滚，不影响现有可用状态。
+`0x4ba04` 属正常状态：div=4 与 ADJ 延迟块保留，bit10 被清不影响功能，实测网卡工作正常。
 
 ## 迁移说明
 
@@ -130,5 +178,6 @@ ping -c 3 223.5.5.5
 
 - 内核补丁按上游 `dwmac-meson8b.c` 的风格编写，但 `amlogic,rmii-mc-val` 是板级
   vendor 属性，**未提交上游**；
-- `0x4BE04` 是这块板实测有效的厂商值，其它板子不应盲目复用；
+- `0x4BE04` 是这块板的厂商值，运行时实际生效为 `0x4ba04`（bit10 被 clk 框架清掉），
+  其它板子不应盲目复用；
 - 本项目只做编译与打包，刷机风险由使用者自行承担，务必保留可回滚的备份。
