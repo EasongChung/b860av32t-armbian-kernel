@@ -1,61 +1,134 @@
-# b860av32t-ethfix-kernel
+# b860av32t-armbian-kernel
 
-Linux **6.12.120-ophub** kernel build with a minimal `dwmac-meson8b` fix for the
-ZTE B860AV3.2-T (Amlogic S905L3B / GXLX3, onboard RMII 100M PHY).
+给 **中兴 B860AV3.2-T**（Amlogic **S905L3SB**，平台代号 GXLX3）编译的 Armbian 内核
+（**6.12.120-ophub**，arm64），内含板载 RMII 百兆网卡修复补丁。
 
-## Why
+## 背景：为什么需要这个补丁
 
-Mainline `dwmac-meson8b.c` only sets `PRG_ETH0` bit 11 / bit 12 for RMII and never
-programs the m250 divider (bits 9:7), the REF output gate (bit 10) or the clock
-adjustment block (bits 24:13). The vendor bootloader leaves div=0/gate=0, so the MAC
-never gets a usable RMII REF clock: DMA reset passes, `ip link up` succeeds, but no
-frame is ever transmitted (MMC counters stay 0, TX watchdog fires after 5 s).
+主线 `dwmac-meson8b.c` 在 RMII 模式下只写 `PRG_ETH0` 的 **bit11**（INVERTED_RMII_CLK）
+和 **bit12**（TX_AND_PHY_REF_CLK），完全不碰：
 
-Vendor value that makes the port work on this board: `PRG_ETH0 = 0x4BE04`.
+| 位 | 含义 | 主线 | 厂商 | U-Boot 遗留值 |
+|---|---|---|---|---|
+| `bits[9:7]` | m250 分频 | 不写 | 4 | 0 |
+| `bit10` | 该路 REF 时钟输出使能 | 不写 | 1 | 0 |
+| `bits[24:13]` | ADJ 延迟块（ENABLE/DELAY/SKEW） | 不写 | 0x25F0 段 | 0 |
 
-## Patch
+结果：MAC 能完成 DMA 软复位、`ip link up` 也返回成功，但 **DMA 从不搬数据**
+（MMC 计数器全 0，约 5 秒后 TX watchdog 超时）。把 `PRG_ETH0` 写成厂商完整值
+**`0x4BE04`** 后网卡完全正常（ping 15/15、1400B×30 零丢包、29 秒无 watchdog）。
 
-`patches/0001-net-stmmac-dwmac-meson8b-rmii-mc-val.patch` (+25 lines, 4 hunks):
+## 补丁
 
-- new opt-in DT property `amlogic,rmii-mc-val` (default 0 -> whole block skipped,
-  no effect on any other board);
-- written once **after** `stmmac_dvr_probe()` succeeded, because registering the
-  m250 divider/gate in the clock framework rewrites parts of `PRG_ETH0` during probe.
+`patches/0001-net-stmmac-dwmac-meson8b-rmii-mc-val.patch`（+25 行，4 个 hunk）：
 
-Board DTS needs:
+- 新增 **opt-in** DT 属性 `amlogic,rmii-mc-val`；缺省为 0 时整段跳过，
+  **不影响任何其他板子**；
+- 写入点在 `stmmac_dvr_probe()` **成功返回之后**。原因：驱动把 `bit10` 与 ADJ 块
+  注册成了 clk 框架的 gate/divider，probe 期间会按 RMII 配置重写 PRG；只有在
+  probe 返回后再写一次，值才能稳定保留到 open/down/up 全过程。
+
+板级 DTS 需要加一行：
 
 ```dts
 &ethmac {
-    amlogic,rmii-mc-val = <0x4be04>;
+	amlogic,rmii-mc-val = <0x4be04>;
 };
 ```
 
-## Build
+补丁对 v6.12.120 的 `drivers/net/ethernet/stmicro/stmmac/dwmac-meson8b.c` 生成，
+CI 里用 `patch -p1 --dry-run --fuzz=0` 严格校验，版本漂移会直接失败而不是被 fuzz 掩盖。
 
-Trigger manually (Actions -> build-kernel-6.12.120-ophub-ethfix -> Run workflow) or
-push to `main`. Runs on GitHub's native `ubuntu-24.04-arm` runner.
+## 目录结构
 
-Pipeline: vanilla 6.12.120 tarball -> ophub `.config` -> drop BTF only ->
-`patch -p1` -> `make Image modules LOCALVERSION=-ophub`.
-
-## Artifacts
-
-Each run uploads, with `REL = 6.12.120-ophub`:
-
-- `vmlinuz-$REL` (`arch/arm64/boot/Image`)
-- `modules-$REL.tar.gz` (top-level dir `$REL`)
-- `config-$REL`
-- `System.map-$REL`
-
-Install on the device (manual, keep a backup):
-
-```sh
-cp /boot/vmlinuz-$REL /boot/vmlinuz-$REL.bak
-cp vmlinuz-$REL /boot/vmlinuz-$REL
-rm -rf /usr/lib/modules/$REL.bak && mv /usr/lib/modules/$REL /usr/lib/modules/$REL.bak
-tar -xzf modules-$REL.tar.gz -C /usr/lib/modules
+```
+b860av32t-armbian-kernel/
+├── .github/workflows/build.yml     # arm64 原生 runner 内核构建（workflow_dispatch + push）
+├── config-6.12.120-ophub           # 与设备现网一致的 ophub .config（10134 行）
+├── patches/                        # 内核补丁（ethfix）
+├── README.md                       # 本文件
+├── board-artifacts/                # 板级成品件（DTB、二级 U-Boot、校验和）
+└── uboot-rebuild/                  # 二级 U-Boot 2020.07 的构建脚本与板级改动
 ```
 
-Then remove the temporary boot-time workarounds (fixed-link DTB override and the
-systemd oneshot writing `PRG_ETH0`) and verify on a cold boot that the driver itself
-programs `0xc8834540 == 0x4be04` and eth0 gets DHCP.
+### board-artifacts/
+
+| 文件 | 说明 |
+|---|---|
+| `u-boot-b860-gxlx.bin` | 已编译的二级 U-Boot（GXLX 变体） |
+| `u-boot-b860-gxlx.config` | 该 U-Boot 的构建配置 |
+| `meson-gxl-s905l3b-b860.dtb` | 板级 DTB |
+| `SHA256SUMS.txt` | 上述文件的校验和 |
+
+### uboot-rebuild/
+
+二级 U-Boot 2020.07 的完整重建材料：`Dockerfile`、GitHub Actions workflow、
+`b860/` 下的 defconfig、DTS/DTSI、内核补丁与打补丁脚本、镜像校验脚本，以及
+`mht-arm32/64-install.sh`。
+
+> 说明：该目录中的 `tv.m3u`、`tv2.m3u`、`tv.txt` 是原分支自带的内容，
+> 与本项目的 U-Boot / 内核构建无关，迁移时按原样保留。
+
+## 如何触发构建
+
+1. 打开 <https://github.com/EasongChung/b860av32t-armbian-kernel/actions>；
+2. 选择 **build-kernel-6.12.120-ophub-ethfix** → **Run workflow**；
+3. 也可以直接 push 到 `main`（推送即触发）。
+
+构建流程：下载 vanilla `linux-6.12.120` → 套用 `config-6.12.120-ophub` →
+只关闭 `DEBUG_INFO_BTF` / `DEBUG_INFO_BTF_MODULES` 提速（`CONFIG_MODULES`、
+`STMMAC`、`DWMAC_MESON`、`MESON` 全程打印 diff 供核查）→ 严格应用补丁 →
+`make Image modules LOCALVERSION=-ophub` → 上传产物。
+
+## 产物清单
+
+每次 run 产出两个 artifact（同一次构建，内容不会不一致）：
+
+| artifact | 内容 | 体积 |
+|---|---|---|
+| `...-image` | `vmlinuz-6.12.120-ophub` | 约 14 MB（zip），解压 **38,652,416 字节** |
+| `...-full` | Image + `config-*` + `System.map-*` + `modules-*.tar.gz` | 约 852 MB |
+
+**关于体积**：`modules.tar.gz` 约 845 MB，原因是 `modules_install` 未加
+`INSTALL_MOD_STRIP=1`，`.ko` 里带着完整 DWARF 调试信息；Image 本身只有 37 MB 左右，
+与 `CONFIG_DEBUG_INFO` 无关。设备空间紧张时只取 `-image` 即可——补丁改的是**内建**
+驱动（`CONFIG_DWMAC_MESON=y`），不涉及导出符号，旧 modules 的 vermagic 不受影响。
+
+## 部署到设备
+
+> 以下操作在设备上手动执行，先备份。
+
+```sh
+cp /boot/vmlinuz-6.12.120-ophub /boot/vmlinuz-6.12.120-ophub.bak
+cp vmlinuz-6.12.120-ophub /boot/vmlinuz-6.12.120-ophub
+sync
+```
+
+然后移除之前的临时绕过手段（`fixed-link` DTB 覆盖、写 `PRG_ETH0` 的 systemd oneshot），
+冷启动后确认：
+
+```sh
+devmem 0xc8834540 32          # 期望 0x4be04（由驱动自己写入）
+ip -br addr show eth0          # 期望拿到 DHCP 地址
+ping -c 3 223.5.5.5
+```
+
+失败可用备份回滚，不影响现有可用状态。
+
+## 迁移说明
+
+`board-artifacts/` 与 `uboot-rebuild/` 两个目录于 **2026-12-06** 从
+`EasongChung/cdn` 仓库迁移而来，原地址：
+
+- `board-artifacts/` ← <https://github.com/EasongChung/cdn/tree/b860-artifacts>
+- `uboot-rebuild/` ← <https://github.com/EasongChung/cdn/tree/b860-uboot-rebuild>
+
+迁移时两个分支合计约 **0.84 MB / 23 个文件**（最大单文件 630 KB，远低于 GitHub
+单文件 100 MB 限制），内容原样保留，未做任何改写。原 `cdn` 分支保留不动。
+
+## 许可与风险提示
+
+- 内核补丁按上游 `dwmac-meson8b.c` 的风格编写，但 `amlogic,rmii-mc-val` 是板级
+  vendor 属性，**未提交上游**；
+- `0x4BE04` 是这块板实测有效的厂商值，其它板子不应盲目复用；
+- 本项目只做编译与打包，刷机风险由使用者自行承担，务必保留可回滚的备份。
