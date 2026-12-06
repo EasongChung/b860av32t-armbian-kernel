@@ -55,9 +55,10 @@ jobs:
         run: |
           cd $KSRC
           P=$GITHUB_WORKSPACE/patches/0001-net-stmmac-dwmac-meson8b-rmii-mc-val.patch
-          patch -p1 --dry-run < $P
-          patch -p1 < $P
-          # v2 sanity: the probe-time re-apply comment must exist
+          # strict: fail on any context drift instead of silently fuzzing
+          patch -p1 --dry-run --fuzz=0 < $P
+          patch -p1 --fuzz=0 < $P
+          # v3 sanity: the probe-time re-apply comment must exist
           grep -n "Registering the m250 divider/gate makes the common clock framework" \
             drivers/net/ethernet/stmicro/stmmac/dwmac-meson8b.c
           grep -n "amlogic,rmii-mc-val" \

@@ -22,7 +22,7 @@
  	struct clk			*timing_adj_clk;
  };
  
-@@ -434,6 +442,14 @@
+@@ -428,6 +436,14 @@
  				 &dwmac->tx_delay_ns))
  		dwmac->tx_delay_ns = 2;
  
@@ -37,18 +37,22 @@
  	/* RX delay defaults to 0ps since this is what many boards use */
  	if (of_property_read_u32(pdev->dev.of_node, "rx-internal-delay-ps",
  				 &dwmac->rx_delay_ps)) {
-@@ -489,6 +505,14 @@
- 	if (ret)
- 		goto err_remove_config_dt;
+@@ -475,7 +491,17 @@
  
+ 	plat_dat->bsp_priv = dwmac;
+ 
+-	return stmmac_dvr_probe(&pdev->dev, plat_dat, &stmmac_res);
++	ret = stmmac_dvr_probe(&pdev->dev, plat_dat, &stmmac_res);
++
 +	/* Registering the m250 divider/gate makes the common clock framework
 +	 * rewrite parts of PRG_ETH0, so the vendor value has to be applied
 +	 * once more after the clocks have been set up.
 +	 */
-+	if (dwmac->prg_eth0_mc_val)
++	if (!ret && dwmac->prg_eth0_mc_val)
 +		meson8b_dwmac_mask_bits(dwmac, PRG_ETH0, PRG_ETH0_RMII_CFG_MASK,
 +					dwmac->prg_eth0_mc_val);
 +
- 	return 0;
++	return ret;
+ }
  
- err_remove_config_dt:
+ static const struct meson8b_dwmac_data meson8b_dwmac_data = {
