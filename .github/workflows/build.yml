@@ -94,13 +94,25 @@ jobs:
           echo "=== sizes (bytes) ==="
           stat -c '%n %s' vmlinuz-* modules-*.tar.gz config-* System.map-*
 
-      - name: Compute artifact name
+      # Two artifacts: a small "image" one (for slow links / tight /boot) and the
+      # full set. Both are produced by the same build, so they cannot diverge.
+      - name: Compute artifact names
         id: meta
-        run: echo "name=kernel-6.12.120-ophub-ethfix-r${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+        run: |
+          B=kernel-6.12.120-ophub-ethfix-r${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}
+          echo "image=${B}-image" >> "$GITHUB_OUTPUT"
+          echo "full=${B}-full"   >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.meta.outputs.name }}
+          name: ${{ steps.meta.outputs.image }}
+          path: out/vmlinuz-*
+          retention-days: 30
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.full }}
           path: |
             out/vmlinuz-*
             out/config-*
