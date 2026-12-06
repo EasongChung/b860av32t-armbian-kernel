@@ -54,6 +54,7 @@ b860av32t-armbian-kernel/
 ├── config-6.12.120-ophub           # 与设备现网一致的 ophub .config（10134 行）
 ├── patches/                        # 内核补丁（ethfix）
 ├── README.md                       # 本文件
+├── fixes/systemd-prg/              # 方案 B：systemd 开机修复包（不编内核）
 ├── board-artifacts/                # 板级成品件（DTB、二级 U-Boot、校验和）
 └── uboot-rebuild/                  # 二级 U-Boot 2020.07 的构建脚本与板级改动
 ```
@@ -73,106 +74,14 @@ b860av32t-armbian-kernel/
 `b860/` 下的 defconfig、DTS/DTSI、内核补丁与打补丁脚本、镜像校验脚本，以及
 `mht-arm32/64-install.sh`。
 
-> 说明：该目录中的 `tv.m3u`、`tv2.m3u`、`tv.txt` 是原分支自带的内容，
-> 与本项目的 U-Boot / 内核构建无关，迁移时按原样保留。
+## 修复方式
 
-## 如何触发构建
+本项目提供两种做法，二选一即可（共存也幂等，不会冲突）：
 
-1. 打开 <https://github.com/EasongChung/b860av32t-armbian-kernel/actions>；
-2. 选择 **build-kernel-6.12.120-ophub-ethfix** → **Run workflow**；
-3. 也可以直接 push 到 `main`（推送即触发）。
-
-构建流程：下载 vanilla `linux-6.12.120` → 套用 `config-6.12.120-ophub` →
-只关闭 `DEBUG_INFO_BTF` / `DEBUG_INFO_BTF_MODULES` 提速（`CONFIG_MODULES`、
-`STMMAC`、`DWMAC_MESON`、`MESON` 全程打印 diff 供核查）→ 严格应用补丁 →
-`make Image modules LOCALVERSION=-ophub` → 上传产物。
-
-## 产物清单
-
-每次 run 产出两个 artifact（同一次构建，内容不会不一致）：
-
-| artifact | 内容 | 体积 |
+| 方式 | 位置 | 说明 |
 |---|---|---|
-| `...-image` | `vmlinuz-6.12.120-ophub` | 约 14 MB（zip），解压 **38,652,416 字节** |
-| `...-full` | Image + `config-*` + `System.map-*` + `modules-*.tar.gz` | 约 852 MB |
-
-**关于体积**：`modules.tar.gz` 约 845 MB，原因是 `modules_install` 未加
-`INSTALL_MOD_STRIP=1`，`.ko` 里带着完整 DWARF 调试信息；Image 本身只有 37 MB 左右，
-与 `CONFIG_DEBUG_INFO` 无关。设备空间紧张时只取 `-image` 即可——补丁改的是**内建**
-驱动（`CONFIG_DWMAC_MESON=y`），不涉及导出符号，旧 modules 的 vermagic 不受影响。
-
-## 实测验证结果
-
-以下为新内核在这块板上的实测记录（原样保留）：
-
-| 项 | 结果 |
-|---|---|
-| `uname -r` | `6.12.120-ophub` |
-| dmesg `reset the dma` | **0 次** |
-| `PRG_ETH0` 读回 | **`0x4ba04`** |
-| eth0 | UP，DHCP `192.168.123.174/24` |
-| ping 网关 1400B×30 | 30/30，0% 丢包 |
-| ping 223.5.5.5 | 3/3，5.9 ms |
-| DNS | 正常 |
-| down/up 后再测 | 仍正常，PRG 仍 `0x4ba04` |
-| systemd 服务 | `disabled`（已彻底移除依赖） |
-
-## 部署到设备
-
-> 以下操作在设备上手动执行。推荐方式不会改动原内核，回滚成本最低。
-
-### 推荐：旁路内核，原内核完全不动
-
-把新内核放到独立目录，用 `/boot/uEnv.txt` 的 `LINUX=` 指向它：
-
-```sh
-mkdir -p /boot/ethfix
-cp vmlinuz-6.12.120-ophub /boot/ethfix/vmlinuz-ethfix
-sync
-```
-
-编辑 `/boot/uEnv.txt`，把 `LINUX=` 指向新文件：
-
-```ini
-LINUX=/ethfix/vmlinuz-ethfix
-```
-
-重启生效。**回滚只需把 `LINUX=` 改回 `/vmlinuz-6.12.120-ophub`**：原内核与
-`/usr/lib/modules/6.12.120-ophub` 一个字节都没动；U 盘拔下来插到 PC 上就能改。
-
-### 备选：直接覆盖原内核
-
-```sh
-cp /boot/vmlinuz-6.12.120-ophub /boot/vmlinuz-6.12.120-ophub.bak
-cp vmlinuz-6.12.120-ophub /boot/vmlinuz-6.12.120-ophub
-sync
-```
-
-失败时用 `.bak` 覆盖回去。
-
-### 部署后确认
-
-先移除之前的临时绕过手段（`fixed-link` DTB 覆盖、写 `PRG_ETH0` 的 systemd oneshot），
-冷启动后确认：
-
-```sh
-devmem 0xc8834540 32          # 期望 0x4ba04（驱动写 0x4be04，bit10 被 clk 框架清掉）
-ip -br addr show eth0          # 期望拿到 DHCP 地址
-ping -c 3 223.5.5.5
-```
-
-`0x4ba04` 属正常状态：div=4 与 ADJ 延迟块保留，bit10 被清不影响功能，实测网卡工作正常。
-
-## 迁移说明
-
-`board-artifacts/` 与 `uboot-rebuild/` 两个目录于 **2026-12-06** 从
-`EasongChung/cdn` 仓库迁移而来，原地址：
-
-- `board-artifacts/` ← <https://github.com/EasongChung/cdn/tree/b860-artifacts>
-- `uboot-rebuild/` ← <https://github.com/EasongChung/cdn/tree/b860-uboot-rebuild>
-
-迁移时两个分支合计约 **0.84 MB / 23 个文件**（最大单文件 630 KB，远低于 GitHub
-单文件 100 MB 限制），内容原样保留，未做任何改写。原 `cdn` 分支保留不动。
+| 内核补丁（推荐） | `patches/` | 驱动在 `stmmac_dvr_probe()` 之后写入 `PRG_ETH0`，无需用户态介入 |
+| systemd 导入包 | `fixes/systemd-prg/` | 不编译内核，开机在任何网络服务之前写 `PRG_ETH0`；详见该目录 `README.md` |
 
 ## 许可与风险提示
 

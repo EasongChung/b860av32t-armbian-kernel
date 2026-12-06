@@ -1,0 +1,14 @@
+[Unit]
+Description=Meson GXLX3 (S905L3SB) RMII clock fix: program PRG_ETH0=0x4BE04 before NetworkManager
+Documentation=https://github.com/EasongChung/b860av32t-armbian-kernel
+DefaultDependencies=no
+After=sysinit.target local-fs.target
+Before=NetworkManager.service networking.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/eth-rmii-fix.py
+
+[Install]
+WantedBy=multi-user.target
