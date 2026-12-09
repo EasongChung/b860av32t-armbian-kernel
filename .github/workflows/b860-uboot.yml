@@ -1,0 +1,129 @@
+name: b860-uboot-rebuild
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: uboot-rebuild
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install AArch64 toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu bison flex libssl-dev bc python3
+
+      - name: Fingerprint patches
+        run: |
+          sha256sum b860/b860_gxlx_defconfig b860/meson-gxl-s905l3b-b860.dts b860/meson-gxl-s905l3b-b860-u-boot.dtsi b860/patch_makefile.py b860/patch_wdt.py b860/patch_dbg.py b860/patch_meson.py b860/patch_ethfix.py b860/verify_image.py
+          md5sum b860/b860_gxlx_defconfig b860/meson-gxl-s905l3b-b860.dts
+
+      - name: Fetch U-Boot v2020.07
+        run: |
+          git clone --depth 1 --branch v2020.07 https://github.com/u-boot/u-boot.git u-boot
+          cd u-boot
+          git rev-parse HEAD
+
+      - name: Apply B860 files
+        run: |
+          cp b860/b860_gxlx_defconfig u-boot/configs/
+          cp b860/meson-gxl-s905l3b-b860.dts u-boot/arch/arm/dts/
+          cp b860/meson-gxl-s905l3b-b860-u-boot.dtsi u-boot/arch/arm/dts/
+          cd u-boot
+          python3 ../b860/patch_makefile.py
+          python3 ../b860/patch_wdt.py
+          python3 ../b860/patch_dbg.py
+          python3 ../b860/patch_meson.py
+          python3 ../b860/patch_ethfix.py
+          grep -n s905l3b-b860 arch/arm/dts/Makefile
+          grep -n 'B860 GXLX3 board hook' arch/arm/mach-meson/board-common.c
+          grep -n 'B860 ETHFIX' arch/arm/mach-meson/board-common.c
+          echo '--- DRAM clamp / SoC id (patch_meson.py) ---'
+          grep -n 'B860_GXLX_USABLE_DRAM|b860_is_gxlx3' arch/arm/mach-meson/board-gx.c
+          grep -n 'GXLX3|S905L3B' arch/arm/mach-meson/board-info.c
+          grep -n 'b860_xhci_dump' drivers/usb/host/xhci-ring.c
+          grep -n 'b860_crcr_program' drivers/usb/host/xhci-mem.c
+
+      - name: Configure
+        run: |
+          cd u-boot
+          make b860_gxlx_defconfig
+
+      - name: Verify config
+        run: |
+          cd u-boot
+          grep -q '^CONFIG_DEBUG_UART=y' .config
+          grep -q '^CONFIG_MESON_SERIAL=y' .config
+          grep -q '^CONFIG_SYS_TEXT_BASE=0x01000000' .config
+          grep -q '^CONFIG_DEFAULT_DEVICE_TREE="meson-gxl-s905l3b-b860"' .config
+          grep -q '^CONFIG_NR_DRAM_BANKS=2' .config
+          grep -q '^CONFIG_BOARD_EARLY_INIT_F=y' .config
+          grep -q '^CONFIG_OF_BOARD_SETUP=y' .config
+          grep -q '^CONFIG_CMD_FDT=y' .config
+          grep -q '^CONFIG_CMD_SOURCE=y' .config
+          grep -q '^CONFIG_CMD_BOOTI=y' .config
+          grep -q '^CONFIG_CMD_FAT=y' .config
+          grep -q '^CONFIG_CMD_EXT4=y' .config
+          grep -q 's905_autoscript' .config
+          grep -q 'aml_autoscript' .config
+          if grep -q '^CONFIG_CONSOLE_MUX=y' .config; then echo 'ERROR: CONSOLE_MUX must be off'; exit 1; fi
+          if grep -q '^CONFIG_SYS_CONSOLE_IS_IN_ENV=y' .config; then echo 'ERROR: SYS_CONSOLE_IS_IN_ENV must be off'; exit 1; fi
+          echo '--- console-related config ---'
+          grep -E 'CONSOLE|DEBUG_UART|SERIAL|VIDEO' .config || true
+          echo config-checks-passed
+
+      - name: Build
+        run: |
+          cd u-boot
+          make -j$(nproc) CROSS_COMPILE=aarch64-linux-gnu-
+          ls -l u-boot.bin
+
+      - name: Verify image
+        run: |
+          cd u-boot
+          sha256sum u-boot.bin
+          xxd -l 8 u-boot.bin
+          strings u-boot.bin | grep -m2 -E 'U-Boot 20|b860-gxlx' || true
+          python3 ../b860/verify_image.py
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: b860-uboot-bin
+          path: |
+            uboot-rebuild/u-boot/u-boot.bin
+            uboot-rebuild/u-boot/.config
+            uboot-rebuild/u-boot/arch/arm/dts/meson-gxl-s905l3b-b860.dtb
+          retention-days: 90
+
+      # Actions artifacts need an authenticated token to download, which makes
+      # iterating from the board awkward.  Publish the same bytes to a plain
+      # branch so they can be fetched with a raw.githubusercontent.com URL.
+      - name: Publish binary to b860-artifacts branch
+        if: success()
+        run: |
+          set -e
+          rm -rf /tmp/pub && mkdir -p /tmp/pub
+          cp u-boot/u-boot.bin /tmp/pub/u-boot-b860-gxlx.bin
+          cp u-boot/.config /tmp/pub/u-boot-b860-gxlx.config
+          cp u-boot/arch/arm/dts/meson-gxl-s905l3b-b860.dtb /tmp/pub/ || true
+          cd /tmp/pub
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          git init -q .
+          git config user.name "b860-ci"
+          git config user.email "b860-ci@users.noreply.github.com"
+          git checkout -q -b b860-artifacts
+          git add -A
+          git commit -q -m "b860: u-boot.bin from ${GITHUB_SHA}"
+          git push -q --force \
+            "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" \
+            b860-artifacts
