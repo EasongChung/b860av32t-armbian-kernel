@@ -65,10 +65,16 @@ CONFIG_VIDEO_MESON=y
 CONFIG_VIDEO_DT_SIMPLEFB=y
 CONFIG_OF_LIBFDT_OVERLAY=y
 CONFIG_BOOTDELAY=5
-# Generic boot chain: no firmware-specific boot.scr/uEnv/kernel/DTB patching.
-# boot_scripts/boot_targets are set here (not via CONFIG_EXTRA_ENV_SETTINGS,
-# which would override meson64.h's #ifndef default and wipe BOOTENV).
-CONFIG_BOOTCOMMAND="setenv boot_scripts 'boot.scr.uimg boot.scr s905_autoscript aml_autoscript emmc_autoscript'; setenv boot_targets 'usb mmc0 mmc1'; mw.l 0x2ff00000 0; mw.l 0xc9000020 0; usb start; for devtype in usb mmc; do for devnum in 0 1; do for part in 1 2; do for script in ${boot_scripts}; do if load ${devtype} ${devnum}:${part} 0x30000000 ${script}; then source 0x30000000; fi; done; done; done; done; run distro_bootcmd"
+# B860 stage2 boot chain:
+#  1) clear env boot_android=0 (eMMC LBA 1f7000, 0x80 blocks), write back and
+#     verify by recomputing CRC32 over buf+4 and comparing the stored word.
+#  2) scan boot.scr.uimg / boot.scr / s905_autoscript / emmc_autoscript.
+#     aml_autoscript is intentionally absent (its saveenv+reboot loops on mainline).
+#  3) nothing bootable -> set boot_android=1, verify, then reset so the vendor
+#     U-Boot usbtry takes its already-validated Android fallback branch.
+# bootcmd must stay <= CONFIG_SYS_CBSIZE (1024); current length is 955.
+# Flag byte offset 0x1e34 is hardcoded from env-final-gatefree.img.
+CONFIG_BOOTCOMMAND="echo B860-STG2-START; mmc dev 1; if mmc read 0x2e00000 1f7000 80; then mw.b 0x2e01e34 30 1; crc32 0x2e00004 fffc 0x2e00000; mmc write 0x2e00000 1f7000 80; mmc read 0x2f00000 1f7000 80; crc32 0x2f00004 fffc 0x2f02000; if cmp.l 0x2e00000 0x2f02000 1; then echo B860-CLR-OK; else echo B860-STG2-ENVFAIL; fi; else echo B860-STG2-ENVFAIL; fi; mw.l 0x2ff00000 0; mw.l 0xc9000020 0; usb start; for devtype in usb mmc; do for devnum in 0 1; do for part in 1 2; do for script in boot.scr.uimg boot.scr s905_autoscript emmc_autoscript; do if load ${devtype} ${devnum}:${part} 0x30000000 ${script}; then source 0x30000000; fi; done; done; done; done; echo B860-STG2-NOBOOT; if mmc read 0x2e00000 1f7000 80; then mw.b 0x2e01e34 31 1; crc32 0x2e00004 fffc 0x2e00000; mmc write 0x2e00000 1f7000 80; mmc read 0x2f00000 1f7000 80; crc32 0x2f00004 fffc 0x2f02000; if cmp.l 0x2e00000 0x2f02000 1; then reset; else echo B860-STG2-ENVFAIL; fi; else echo B860-STG2-ENVFAIL; fi"
 # CONSOLE_MUX defaults to y when DM_VIDEO/VIDEO is enabled (common/Kconfig).
 # We need serial-only console; disable both MUX and env-driven console.
 # CONFIG_CONSOLE_MUX is not set
