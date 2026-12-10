@@ -75,7 +75,14 @@ jobs:
           grep -q '^CONFIG_CMD_FAT=y' .config
           grep -q '^CONFIG_CMD_EXT4=y' .config
           grep -q 's905_autoscript' .config
-          grep -q 'aml_autoscript' .config
+          grep -q 'B860-STG2-START' .config
+          grep -q 'B860-STG2-NOBOOT' .config
+          grep -q 'B860-STG2-ENVFAIL' .config
+          grep -q '1f7000' .config
+          grep -q 'cmp.l' .config
+          if grep -q 'aml_autoscript' .config; then echo 'ERROR: aml_autoscript must not be scanned'; exit 1; fi
+          if grep -qi 'f800000' .config; then echo 'ERROR: gate address must be absent'; exit 1; fi
+          if grep -qi 'f800400' .config; then echo 'ERROR: gate address must be absent'; exit 1; fi
           if grep -q '^CONFIG_CONSOLE_MUX=y' .config; then echo 'ERROR: CONSOLE_MUX must be off'; exit 1; fi
           if grep -q '^CONFIG_SYS_CONSOLE_IS_IN_ENV=y' .config; then echo 'ERROR: SYS_CONSOLE_IS_IN_ENV must be off'; exit 1; fi
           echo '--- console-related config ---'
