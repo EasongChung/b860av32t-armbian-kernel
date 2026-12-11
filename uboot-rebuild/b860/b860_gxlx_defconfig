@@ -41,6 +41,7 @@ CONFIG_PINCTRL=y
 CONFIG_PINCTRL_MESON_GXL=y
 CONFIG_POWER_DOMAIN=y
 CONFIG_MESON_GX_VPU_POWER_DOMAIN=y
+CONFIG_DM_REGULATOR=y
 CONFIG_DM_REGULATOR_FIXED=y
 CONFIG_DM_RESET=y
 CONFIG_DEBUG_UART_ANNOUNCE=y
@@ -73,6 +74,8 @@ CONFIG_BOOTDELAY=5
 # but intentionally omitted from the eMMC scan (stock eMMC scripts would loop).
 # bootusb=238 chars, bootemmc=150 chars, the whole bootcmd is 566 of 1024.
 # CONFIG_CMD_ADC is dropped to make room for these strings (SARADC driver kept).
+# NOTE: CMD_ADC selects DM_REGULATOR, so DM_REGULATOR is requested explicitly
+# above; otherwise eMMC/SD/USB supplies would silently lose their driver.
 CONFIG_BOOTCOMMAND="setenv bootusb 'usb start; for d in 0 1 2; do for p in 1 2 3; do for s in boot.scr.uimg boot.scr s905_autoscript aml_autoscript emmc_autoscript; do if load usb ${d}:${p} 0x30000000 ${s}; then echo USB-SYSTEM-FOUND; source 0x30000000; fi; done; done; done'; setenv bootemmc 'for p in 1 2 3; do for s in boot.scr.uimg boot.scr; do if load mmc 1:${p} 0x30000000 ${s}; then echo EMMC-SCR-FOUND; source 0x30000000; fi; done; done'; mw.l 0x2ff00000 0; mw.l 0xc9000020 0; run bootusb; echo NO-USB-SYSTEM-BOOT-ANDROID; bootandroid; echo ANDROID-FAILED-FALLBACK; run bootemmc"
 # CONSOLE_MUX defaults to y when DM_VIDEO/VIDEO is enabled (common/Kconfig).
 # We need serial-only console; disable both MUX and env-driven console.
