@@ -248,7 +248,6 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	images.initrd_end = B860_BUF_RD + rsz;
 	images.ft_addr = fdt;
 	images.ft_len = sz;
-	images.cmdline = (char *)ba;
 	images.verify = 0;
 	lmb_init(&images.lmb);
 
