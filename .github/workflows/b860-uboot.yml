@@ -88,6 +88,8 @@ jobs:
           grep -q 'B860-ANDROID-DTB' cmd/b860_android.c
           grep -q 'B860-ANDROID-BOOTARGS' cmd/b860_android.c
           grep -q 'B860-ANDROID-ERR' cmd/b860_android.c
+          grep -q 'bi_arch_number = 0xf81' cmd/b860_android.c
+          grep -q '0x1d3' ../b860/patch_androidboot.py
           if grep -Eq 'aml_autoscript|1f7000|crc32|B860-STG2' .config; then echo 'ERROR: env-write bootcmd must be gone'; exit 1; fi
           if grep -qi 'f800000' .config; then echo 'ERROR: gate address must be absent'; exit 1; fi
           if grep -qi 'f800400' .config; then echo 'ERROR: gate address must be absent'; exit 1; fi
