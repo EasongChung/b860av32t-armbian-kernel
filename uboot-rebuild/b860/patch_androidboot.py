@@ -3,10 +3,12 @@
 
 1) cmd/Makefile: build cmd/b860_android.o.
 2) arch/arm/cpu/armv8/transition.S: replace U-Boot's WEAK no-op
-   armv8_el2_to_aarch32 (a bare 'ret') with a real, non-returning transition
-   to AArch32 HYP mode.  The stock boot_jump_linux() #else branch already
-   passes r0=0 / r1=machid / r2=fdt and x4=kernel entry; we must not touch
-   x0-x2, and we must never return into 'br x4' in AArch64.
+   armv8_el2_to_aarch32 (a bare 'ret') with the Amlogic vendor sequence from
+   android-tv-11.0.0_r1 a32_kernel_pre_entry.S.  The stock boot_jump_linux()
+   #else branch passes x0=0 / x1=machid / x2=fdt / x4=kernel entry and calls
+   bl armv8_el2_to_aarch32; we save the three arguments, reproduce the vendor
+   EL2/EL1 setup, set SPSR_EL2=0x1d3 (AArch32 SVC + DAIF) and eret straight
+   into the kernel.  Never return: the following "br x4" would run in AArch64.
 
 CONFIG_ARMV8_SWITCH_TO_EL1 is deliberately NOT enabled: that route replaces
 the kernel entry with the switch_to_el1 trampoline and drops arm64 kernels
@@ -32,15 +34,30 @@ TRANS_OLD = ('.pushsection .text.armv8_el2_to_aarch32, "ax"\n'
 
 TRANS_NEW = (
     '.pushsection .text.armv8_el2_to_aarch32, "ax"\n'
-    '/* B860 AArch32 HYP entry: never returns, r0/r1/r2 untouched */\n'
+    '/* B860 AArch32 HYP entry: Amlogic vendor sequence, never returns */\n'
     'ENTRY(armv8_el2_to_aarch32)\n'
-    '\tmov\tx6, x4\n'
-    '\tldr\tx4, =(SPSR_EL_END_LE | SPSR_EL_ASYN_MASK | SPSR_EL_IRQ_MASK | SPSR_EL_FIQ_MASK | SPSR_EL_T_A32 | SPSR_EL_M_AARCH32 | SPSR_EL_M_HYP)\n'
-    '\tmsr\tspsr_el2, x4\n'
-    '\tmsr\telr_el2, x6\n'
-    '\tmsr\thcr_el2, xzr\t\t/* RW=0: lower levels are AArch32 */\n'
-    '\tdsb\tsy\n'
+    '\tmov\tx20, x4\t\t\t/* kernel entry */\n'
+    '\tmov\tx21, x1\t\t\t/* machid */\n'
+    '\tmov\tx22, x2\t\t\t/* dtb */\n'
+    '\tmrs\tx0, sctlr_el2\n'
+    '\tbic\tx0, x0, #(1 << 25)\n'
+    '\tmsr\tsctlr_el2, x0\n'
+    '\tmov\tx0, #0x0878\n'
+    '\tmovk\tx0, #0x00c5, lsl #16\n'
+    '\tmsr\tsctlr_el1, x0\n'
+    '\tmrs\tx0, cnthctl_el2\n'
+    '\torr\tx0, x0, #3\n'
+    '\tmsr\tcnthctl_el2, x0\n'
+    '\tmsr\tcntvoff_el2, xzr\n'
+    '\tmov\tx0, #0\t\t\t/* HCR_EL2.RW = 0 */\n'
+    '\tmsr\thcr_el2, x0\n'
     '\tisb\n'
+    '\tmov\tx0, #0x1d3\t\t\t/* AArch32 SVC + DAIF */\n'
+    '\tmsr\tspsr_el2, x0\n'
+    '\tmsr\telr_el2, x20\n'
+    '\tmov\tx0, #0\n'
+    '\tmov\tx1, x21\n'
+    '\tmov\tx2, x22\n'
     '\teret\n'
     'ENDPROC(armv8_el2_to_aarch32)\n'
     '.popsection\n'
