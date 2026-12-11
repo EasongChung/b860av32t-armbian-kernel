@@ -21,6 +21,8 @@
 #include <linux/string.h>
 #include <asm/byteorder.h>
 
+DECLARE_GLOBAL_DATA_PTR;
+
 #define B860_BUF_HDR	0x2000000UL
 #define B860_BUF_KER	0x2100000UL
 #define B860_BUF_RD	0x4000000UL
@@ -260,6 +262,8 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	images.ft_addr = fdt;
 	images.ft_len = sz;
 	images.verify = 0;
+	/* Amlogic vendor machid passed as r1 to the 32-bit kernel. */
+	gd->bd->bi_arch_number = 0xf81;
 	/* bootm_start() normally does this; we skip BOOTM_STATE_START so the
 	 * scratch DTB relocation would otherwise have no LMB memory range. */
 	lmb_init_and_reserve_range(&images.lmb,
