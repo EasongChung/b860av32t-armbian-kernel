@@ -25,7 +25,7 @@ DECLARE_GLOBAL_DATA_PTR;
 
 #define B860_BUF_HDR	0x2000000UL
 #define B860_BUF_KER	0x2100000UL
-#define B860_BUF_RD	0x4000000UL
+#define B860_BUF_RD	0x1000000UL
 #define B860_BUF_SEC	0x6000000UL
 #define B860_BUF_DTB	0x6100000UL
 #define B860_BUF_ENV	0x6200000UL
@@ -151,7 +151,7 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	void *fdt, *src;
 	ulong lba, page, ksz, rsz, ssz, koff, roff, soff, kblk, rblk, sblk;
 	ulong kload, kentry, idx, i, cnt, off, sz;
-	unsigned long dlen;
+	unsigned long dlen = 0;
 	int chosen;
 
 	printf("B860-ANDROID-START\n");
@@ -161,7 +161,7 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 		dev = "1";
 	if (blk_get_device_by_str("mmc", dev, &b860_desc) < 0)
 		B860_ERR("mmc dev");
-	lba = b860_hexenv("android_lba", 0x208000UL);
+	lba = b860_hexenv("android_lba", 0x260000UL);
 
 	if (blk_dread(b860_desc, lba, 4, ah) != 4)
 		B860_ERR("header read");
@@ -198,6 +198,8 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	memmove((void *)kload, (void *)(B860_BUF_KER + sizeof(image_header_t)),
 		image_get_size(ih));
 
+	/* gunzip() treats *lenp as the INPUT length; never pass stack garbage. */
+	dlen = sblk * 512;
 	if (gunzip((void *)B860_BUF_DTB, B860_DTB_CAP,
 		   (unsigned char *)B860_BUF_SEC, &dlen))
 		B860_ERR("second gunzip");
@@ -264,6 +266,11 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	images.verify = 0;
 	/* Amlogic vendor machid passed as r1 to the 32-bit kernel. */
 	gd->bd->bi_arch_number = 0xf81;
+	/* Keep DTB and ramdisk below 256 MB and leave the ramdisk where we put it.
+	 * Must precede env_get_bootm_low()/boot_ramdisk_high() below. */
+	env_set("bootm_low", "0");
+	env_set("bootm_mapsize", "0x10000000");
+	env_set("initrd_high", "no");
 	/* bootm_start() normally does this; we skip BOOTM_STATE_START so the
 	 * scratch DTB relocation would otherwise have no LMB memory range. */
 	lmb_init_and_reserve_range(&images.lmb,
