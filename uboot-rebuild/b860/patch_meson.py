@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""B860 (GXLX3 / S905L3B) mach-meson board patches.
+"""B860 (GXLX3 / S905L3BS) mach-meson board patches.
 
 1) board-gx.c   : clamp get_effective_memsize() to the usable DRAM window
-2) board-info.c : teach show_board_info() about GXLX3 / S905L3B
+2) board-info.c : teach show_board_info() about GXLX3 / S905L3BS
 
 Why the memsize clamp is required
 ---------------------------------
@@ -30,7 +30,7 @@ USABLE_DRAM = '0x78000000UL'
 
 HELPER = (
     '/*\n'
-    ' * B860 (GXLX3 / S905L3B) board specifics.\n'
+    ' * B860 (GXLX3 / S905L3BS) board specifics.\n'
     ' *\n'
     ' * AO_SEC_SOCINFO carries the SoC major id in bits 31:24 (0x3f == GXLX3).\n'
     ' * The firmware on this part reports 2049 MiB of DRAM on a 2 GiB device while\n'
@@ -100,7 +100,7 @@ def patch_board_info():
     m = soc_re.search(text)
     if not m:
         sys.exit('ERROR: GXLX soc_id entry not found in board-info.c')
-    ins = TAB + '{ "GXLX3", 0x3f },\t/* ZTE B860AV3.2-T / S905L3B */\n'
+    ins = TAB + '{ "GXLX3", 0x3f },\t/* ZTE B860AV3.2-T / S905L3BS */\n'
     text = text[:m.end()] + ins + text[m.end():]
 
     pkg_re = re.compile(
@@ -108,11 +108,11 @@ def patch_board_info():
     m = pkg_re.search(text)
     if not m:
         sys.exit('ERROR: S905L package entry not found in board-info.c')
-    ins = TAB + '{ "S905L3B", 0x3f, 0xc0, 0xf0 },\n'
+    ins = TAB + '{ "S905L3BS", 0x3f, 0xc0, 0xf0 },\n'
     text = text[:m.end()] + ins + text[m.end():]
 
     BOARD_INFO.write_text(text)
-    print('board-info.c: patched (GXLX3 / S905L3B)')
+    print('board-info.c: patched (GXLX3 / S905L3BS)')
 
 
 if __name__ == '__main__':
