@@ -78,7 +78,13 @@ jobs:
           grep -q '^CONFIG_CMD_EXT4=y' .config
           grep -q 's905_autoscript' .config
           grep -q 'bootandroid' cmd/b860_android.c
-          if grep -q 'bootandroid' .config; then echo 'ERROR: bootandroid must be manual only'; exit 1; fi
+          grep -q 'bootandroid' .config
+          grep -q 'run bootusb' .config
+          grep -q 'run bootemmc' .config
+          grep -q 'USB-SYSTEM-FOUND' .config
+          grep -q 'EMMC-SCR-FOUND' .config
+          grep -q 'NO-USB-SYSTEM-BOOT-ANDROID' .config
+          grep -q 'ANDROID-FAILED-FALLBACK' .config
           grep -q 'B860 AArch32 HYP entry' arch/arm/cpu/armv8/transition.S
           if grep -q 'CONFIG_ARMV8_SWITCH_TO_EL1' include/configs/meson64.h; then echo 'ERROR: EL1 route must be absent'; exit 1; fi
           if grep -q 'B860 EL1 conditional' arch/arm/lib/bootm.c; then echo 'ERROR: stock bootm must be restored'; exit 1; fi
@@ -98,7 +104,8 @@ jobs:
           grep -q 'B860-ANDROID-ERR' cmd/b860_android.c
           grep -q 'bi_arch_number = 0xf81' cmd/b860_android.c
           grep -q '0x1d3' ../b860/patch_androidboot.py
-          if grep -Eq 'aml_autoscript|1f7000|crc32|B860-STG2' .config; then echo 'ERROR: env-write bootcmd must be gone'; exit 1; fi
+          if grep -Eq '1f7000|crc32|B860-STG2' .config; then echo 'ERROR: env-write bootcmd must be gone'; exit 1; fi
+          grep -q "bootemmc 'for p in 1 2 3; do for s in boot.scr.uimg boot.scr;" .config
           if grep -qi 'f800000' .config; then echo 'ERROR: gate address must be absent'; exit 1; fi
           if grep -qi 'f800400' .config; then echo 'ERROR: gate address must be absent'; exit 1; fi
           if grep -q '^CONFIG_CONSOLE_MUX=y' .config; then echo 'ERROR: CONSOLE_MUX must be off'; exit 1; fi
