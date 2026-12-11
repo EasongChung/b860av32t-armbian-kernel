@@ -52,7 +52,7 @@ jobs:
           grep -n 'B860_GXLX_USABLE_DRAM' arch/arm/mach-meson/board-gx.c
           grep -n 'b860_is_gxlx3' arch/arm/mach-meson/board-gx.c
           grep -n 'GXLX3' arch/arm/mach-meson/board-info.c
-          grep -n 'S905L3B' arch/arm/mach-meson/board-info.c
+          grep -n 'S905L3SB' arch/arm/mach-meson/board-info.c
           grep -n 'b860_xhci_dump' drivers/usb/host/xhci-ring.c
           grep -n 'b860_crcr_program' drivers/usb/host/xhci-mem.c
 
