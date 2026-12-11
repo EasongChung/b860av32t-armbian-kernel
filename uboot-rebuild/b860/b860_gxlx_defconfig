@@ -68,12 +68,11 @@ CONFIG_BOOTDELAY=5
 # B860 stage2 boot chain: no env reads/writes at all.
 # board mw.l + usb start, then scan boot.scr.uimg / boot.scr /
 # s905_autoscript / emmc_autoscript (aml_autoscript omitted: its saveenv+reboot
-# loops on mainline).  If nothing is bootable, 'bootandroid' loads the 32-bit
-# Android kernel/ramdisk/dtb straight from the eMMC boot partition.
-# CONFIG_ARMV8_SWITCH_TO_EL1 is defined in meson64.h by patch_androidboot.py
-# (it is not a Kconfig symbol in v2020.07).
-# bootcmd must stay <= CONFIG_SYS_CBSIZE (1024); current length is 313.
-CONFIG_BOOTCOMMAND="mw.l 0x2ff00000 0; mw.l 0xc9000020 0; usb start; for devtype in usb mmc; do for devnum in 0 1; do for part in 1 2; do for script in boot.scr.uimg boot.scr s905_autoscript emmc_autoscript; do if load ${devtype} ${devnum}:${part} 0x30000000 ${script}; then source 0x30000000; fi; done; done; done; done; bootandroid"
+# loops on mainline).  'bootandroid' is a MANUAL command only; it loads the
+# 32-bit Android kernel/ramdisk/dtb straight from the eMMC boot partition.
+# CONFIG_ARMV8_SWITCH_TO_EL1 stays off; stock bootm.c handles IH_ARCH_ARM.
+# bootcmd must stay <= CONFIG_SYS_CBSIZE (1024); current length is 301.
+CONFIG_BOOTCOMMAND="mw.l 0x2ff00000 0; mw.l 0xc9000020 0; usb start; for devtype in usb mmc; do for devnum in 0 1; do for part in 1 2; do for script in boot.scr.uimg boot.scr s905_autoscript emmc_autoscript; do if load ${devtype} ${devnum}:${part} 0x30000000 ${script}; then source 0x30000000; fi; done; done; done; done;"
 # CONSOLE_MUX defaults to y when DM_VIDEO/VIDEO is enabled (common/Kconfig).
 # We need serial-only console; disable both MUX and env-driven console.
 # CONFIG_CONSOLE_MUX is not set
