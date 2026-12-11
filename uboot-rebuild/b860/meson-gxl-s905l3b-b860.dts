@@ -7,8 +7,8 @@
 
 /dts-v1/;
 
-/* B860AV3.2-T / S905L3BS (GXLX3) - derived from libretech-cc.dts
- * Key changes: root compatible -> S905L3BS/GXLX3, UART retained, DRAM 2GiB.
+/* B860AV3.2-T / S905L3SB (GXLX3) - derived from libretech-cc.dts
+ * Key changes: root compatible -> S905L3SB/GXLX3, UART retained, DRAM 2GiB.
  * NOTE: node-level compatibles (clkc/pinctrl/uart) come from meson-gxl.dtsi
  *       and are unchanged, so GXL clock/pin drivers still probe.
  * Ethernet PHY is a Linux-kernel concern (see dtb.scpi-off.dtb); U-Boot
@@ -22,7 +22,7 @@
 / {
 	compatible = "amlogic,s905l3b", "amlogic,s905l",
 		     "amlogic,meson-gxlx", "amlogic,meson-gxl";
-	model = "ZTE B860AV3.2-T (S905L3BS / GXLX3)";
+	model = "ZTE B860AV3.2-T (S905L3SB / GXLX3)";
 
 	aliases {
 		serial0 = &uart_AO;
