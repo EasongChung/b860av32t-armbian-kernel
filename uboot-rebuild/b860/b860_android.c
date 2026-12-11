@@ -25,7 +25,7 @@ DECLARE_GLOBAL_DATA_PTR;
 
 #define B860_BUF_HDR	0x2000000UL
 #define B860_BUF_KER	0x2100000UL
-#define B860_BUF_RD	0x1000000UL
+#define B860_BUF_RD	0x4000000UL
 #define B860_BUF_SEC	0x6000000UL
 #define B860_BUF_DTB	0x6100000UL
 #define B860_BUF_ENV	0x6200000UL
@@ -52,7 +52,14 @@ static const char b860_default_args[] =
 	"ProductID=DB561300004721102410D80AE6C3510F BootVideoCtrl=0 "
 	"ServiceType=0 SubMarket=0 mac=D8:0A:E6:C3:51:0F loglevel=0 "
 	"keyshield=1 boardtype=9 boot_revision=V856307 "
-	"logo=osd0,loaded,0x3d800000,576cvbs";
+	"logo=osd0,loaded,0x3d800000,576cvbs "
+	"androidboot.vbmeta.device_state=unlocked "
+	"androidboot.verifiedbootstate=orange androidboot.flash.locked=0";
+
+/* Appended to any bootargs coming from env or the on-disk env image. */
+static const char b860_vbmeta_args[] =
+	" androidboot.vbmeta.device_state=unlocked "
+	"androidboot.verifiedbootstate=orange androidboot.flash.locked=0";
 
 struct b860_android_hdr {
 	u8 magic[8];
@@ -244,6 +251,19 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 		ba = b860_env_args();
 	if (!ba || !*ba)
 		ba = b860_default_args;
+	if (ba != b860_default_args) {
+		char *argsbuf = (char *)B860_BUF_ARGS;
+
+		if (strlen(ba) + strlen(b860_vbmeta_args) + 1 >= B860_ARGS_CAP)
+			B860_ERR("bootargs overflow");
+		if (ba == argsbuf)
+			strcat(argsbuf, b860_vbmeta_args);
+		else {
+			strcpy(argsbuf, ba);
+			strcat(argsbuf, b860_vbmeta_args);
+		}
+		ba = argsbuf;
+	}
 	chosen = fdt_path_offset(fdt, "/chosen");
 	if (chosen < 0)
 		chosen = fdt_add_subnode(fdt, 0, "chosen");
