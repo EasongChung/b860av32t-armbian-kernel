@@ -260,7 +260,11 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	images.ft_addr = fdt;
 	images.ft_len = sz;
 	images.verify = 0;
-	lmb_init(&images.lmb);
+	/* bootm_start() normally does this; we skip BOOTM_STATE_START so the
+	 * scratch DTB relocation would otherwise have no LMB memory range. */
+	lmb_init_and_reserve_range(&images.lmb,
+				   (phys_addr_t)env_get_bootm_low(),
+				   env_get_bootm_size(), NULL);
 
 	return do_bootm_states(cmdtp, flag, argc, argv,
 			       BOOTM_STATE_OS_PREP | BOOTM_STATE_OS_GO,
