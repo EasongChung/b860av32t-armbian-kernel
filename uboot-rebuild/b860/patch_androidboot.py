@@ -1,62 +1,57 @@
 #!/usr/bin/env python3
-"""B860AV3.2-T: EL1 conditional boot fix + bootandroid command build hook.
+"""B860AV3.2-T: build hook for the bootandroid command and AArch32 boot fix.
 
-1) arch/arm/lib/bootm.c: with CONFIG_ARMV8_SWITCH_TO_EL1=y the stock code
-   routes *every* image through switch_to_el1(), which also drops arm64
-   kernels to EL1 (KVM lost).  Keep arm64 on the original direct-EL2 call and
-   only use the EL1 trampoline for IH_ARCH_ARM images.
-2) cmd/Makefile: build the new bootandroid command unconditionally.
+1) cmd/Makefile: build cmd/b860_android.o.
+2) arch/arm/cpu/armv8/transition.S: replace U-Boot's WEAK no-op
+   armv8_el2_to_aarch32 (a bare 'ret') with a real, non-returning transition
+   to AArch32 HYP mode.  The stock boot_jump_linux() #else branch already
+   passes r0=0 / r1=machid / r2=fdt and x4=kernel entry; we must not touch
+   x0-x2, and we must never return into 'br x4' in AArch64.
+
+CONFIG_ARMV8_SWITCH_TO_EL1 is deliberately NOT enabled: that route replaces
+the kernel entry with the switch_to_el1 trampoline and drops arm64 kernels
+to EL1.  Stock bootm.c is left untouched.
 
 Idempotent.
 """
 from pathlib import Path
 import sys
 
-BOOTM = Path('arch/arm/lib/bootm.c')
 MAKEFILE = Path('cmd/Makefile')
-HEADER = Path('include/configs/meson64.h')
-MARK = 'B860 EL1 conditional'
-
-HDR_OLD = '#define CONFIG_SYS_MAXARGS\t\t32\n'
-HDR_NEW = ('#define CONFIG_SYS_MAXARGS\t\t32\n'
-           '#ifndef CONFIG_ARMV8_SWITCH_TO_EL1\n'
-           '#define CONFIG_ARMV8_SWITCH_TO_EL1 1\n'
-           '#endif\n')
-
-OLD = ('#ifdef CONFIG_ARMV8_SWITCH_TO_EL1\n'
-       '\t\tarmv8_switch_to_el2((u64)images->ft_addr, 0, 0, 0,\n'
-       '\t\t\t\t    (u64)switch_to_el1, ES_TO_AARCH64);\n'
-       '#else\n')
-
-NEW = ('/* B860 EL1 conditional: arm64 must keep booting at EL2 */\n'
-       '#ifdef CONFIG_ARMV8_SWITCH_TO_EL1\n'
-       '\t\tif (images->os.arch == IH_ARCH_ARM)\n'
-       '\t\t\tarmv8_switch_to_el2((u64)images->ft_addr, 0, 0, 0,\n'
-       '\t\t\t\t\t    (u64)switch_to_el1, ES_TO_AARCH64);\n'
-       '\t\telse\n'
-       '\t\t\tarmv8_switch_to_el2((u64)images->ft_addr, 0, 0, 0,\n'
-       '\t\t\t\t\t    images->ep, ES_TO_AARCH64);\n'
-       '#else\n')
+TRANS = Path('arch/arm/cpu/armv8/transition.S')
+MARK = 'B860 AArch32 HYP entry'
 
 MK_OLD = 'obj-y += boot.o\n'
 MK_NEW = 'obj-y += boot.o\nobj-y += b860_android.o\n'
 
+TRANS_OLD = ('.pushsection .text.armv8_el2_to_aarch32, "ax"\n'
+             'WEAK(armv8_el2_to_aarch32)\n'
+             '\tret\n'
+             'ENDPROC(armv8_el2_to_aarch32)\n'
+             '.popsection\n')
+
+TRANS_NEW = (
+    '.pushsection .text.armv8_el2_to_aarch32, "ax"\n'
+    '/* B860 AArch32 HYP entry: never returns, r0/r1/r2 untouched */\n'
+    'ENTRY(armv8_el2_to_aarch32)\n'
+    '\tmov\tx6, x4\n'
+    '\tldr\tx4, =(SPSR_EL_END_LE | SPSR_EL_ASYN_MASK | SPSR_EL_IRQ_MASK | SPSR_EL_FIQ_MASK | SPSR_EL_T_A32 | SPSR_EL_M_AARCH32 | SPSR_EL_M_HYP)\n'
+    '\tmsr\tspsr_el2, x4\n'
+    '\tmsr\telr_el2, x6\n'
+    '\tmsr\thcr_el2, xzr\t\t/* RW=0: lower levels are AArch32 */\n'
+    '\tdsb\tsy\n'
+    '\tisb\n'
+    '\teret\n'
+    'ENDPROC(armv8_el2_to_aarch32)\n'
+    '.popsection\n'
+)
+
 
 def main():
-    for p in (BOOTM, MAKEFILE, HEADER):
+    for p in (MAKEFILE, TRANS):
         if not p.exists():
             print('ERROR: %s not found' % p, file=sys.stderr)
             return 1
-
-    text = BOOTM.read_text()
-    if MARK in text:
-        print('bootm.c: EL1 conditional already present')
-    else:
-        if OLD not in text:
-            print('ERROR: bootm.c EL1 block not found', file=sys.stderr)
-            return 1
-        BOOTM.write_text(text.replace(OLD, NEW, 1))
-        print('bootm.c: injected B860 EL1 conditional')
 
     mk = MAKEFILE.read_text()
     if 'b860_android.o' in mk:
@@ -68,15 +63,15 @@ def main():
         MAKEFILE.write_text(mk.replace(MK_OLD, MK_NEW, 1))
         print('cmd/Makefile: added b860_android.o')
 
-    hdr = HEADER.read_text()
-    if 'CONFIG_ARMV8_SWITCH_TO_EL1' in hdr:
-        print('meson64.h: EL1 switch already defined')
+    tr = TRANS.read_text()
+    if MARK in tr:
+        print('transition.S: AArch32 HYP entry already present')
     else:
-        if HDR_OLD not in hdr:
-            print('ERROR: meson64.h MAXARGS anchor not found', file=sys.stderr)
+        if TRANS_OLD not in tr:
+            print('ERROR: transition.S WEAK block not found', file=sys.stderr)
             return 1
-        HEADER.write_text(hdr.replace(HDR_OLD, HDR_NEW, 1))
-        print('meson64.h: defined CONFIG_ARMV8_SWITCH_TO_EL1')
+        TRANS.write_text(tr.replace(TRANS_OLD, TRANS_NEW, 1))
+        print('transition.S: installed strong AArch32 HYP entry')
     return 0
 
 
