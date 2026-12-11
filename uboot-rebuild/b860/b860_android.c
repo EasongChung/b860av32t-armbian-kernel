@@ -17,7 +17,7 @@
 #include <blk.h>
 #include <lmb.h>
 #include <fdt_support.h>
-#include <libfdt.h>
+#include <linux/libfdt.h>
 #include <linux/string.h>
 #include <asm/byteorder.h>
 
