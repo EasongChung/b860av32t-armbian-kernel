@@ -28,7 +28,10 @@
 #define B860_BUF_DTB	0x6100000UL
 #define B860_BUF_ENV	0x6200000UL
 #define B860_BUF_ARGS	0x6300000UL
+#define B860_BUF_FDT	0x6400000UL
 #define B860_DTB_CAP	0x100000UL
+#define B860_FDT_CAP	0x100000UL
+#define B860_FDT_PAD	0x2000UL
 #define B860_ARGS_CAP	0x2000UL
 #define B860_ENV_LBA	0x1f7000UL
 #define B860_ENV_BLKS	0x80UL
@@ -143,7 +146,7 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	const char *dtname = env_get("aml_dt");
 	const char *idxstr = env_get("android_dt_idx");
 	const char *ba;
-	void *fdt;
+	void *fdt, *src;
 	ulong lba, page, ksz, rsz, ssz, koff, roff, soff, kblk, rblk, sblk;
 	ulong kload, kentry, idx, i, cnt, off, sz;
 	unsigned long dlen;
@@ -216,9 +219,17 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 		e = (struct b860_aml_entry *)(aml + 12 + idx * 56);
 		off = le32_to_cpu(e->offset);
 		sz = le32_to_cpu(e->size);
-		fdt = aml + off;
-		if (fdt_check_header(fdt))
-			B860_ERR("FDT header");
+		src = aml + off;
+		if (fdt_check_header(src))
+			B860_ERR("fdt:header");
+		sz = fdt_totalsize(src);
+		if (sz + B860_FDT_PAD > B860_FDT_CAP)
+			B860_ERR("fdt:capacity");
+		/* Android dtb is tightly packed (free=0); expand into a scratch
+		 * buffer before adding /chosen/bootargs. */
+		if (fdt_open_into(src, (void *)B860_BUF_FDT, sz + B860_FDT_PAD))
+			B860_ERR("fdt:open_into");
+		fdt = (void *)B860_BUF_FDT;
 		sz = fdt_totalsize(fdt);
 		printf("B860-ANDROID-DTB idx=%d size=%d name=%s\n",
 		       (int)idx, (int)sz, e->name);
@@ -233,9 +244,9 @@ static int do_bootandroid(struct cmd_tbl *cmdtp, int flag, int argc,
 	if (chosen < 0)
 		chosen = fdt_add_subnode(fdt, 0, "chosen");
 	if (chosen < 0)
-		B860_ERR("chosen node");
+		B860_ERR("fdt:chosen");
 	if (fdt_setprop(fdt, chosen, "bootargs", ba, strlen(ba) + 1))
-		B860_ERR("bootargs prop");
+		B860_ERR("fdt:bootargs");
 	printf("B860-ANDROID-BOOTARGS %s\n", ba);
 
 	images.ep = kentry;
