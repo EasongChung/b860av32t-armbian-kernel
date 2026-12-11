@@ -78,8 +78,11 @@ jobs:
           grep -q '^CONFIG_CMD_EXT4=y' .config
           grep -q 's905_autoscript' .config
           grep -q 'bootandroid' .config
-          grep -q 'B860 EL1 conditional' arch/arm/lib/bootm.c
-          grep -q 'CONFIG_ARMV8_SWITCH_TO_EL1' include/configs/meson64.h
+          grep -q 'B860 AArch32 HYP entry' arch/arm/cpu/armv8/transition.S
+          if grep -q 'CONFIG_ARMV8_SWITCH_TO_EL1' include/configs/meson64.h; then echo 'ERROR: EL1 route must be absent'; exit 1; fi
+          if grep -q 'B860 EL1 conditional' arch/arm/lib/bootm.c; then echo 'ERROR: stock bootm must be restored'; exit 1; fi
+          grep -q 'S905L3BS' arch/arm/dts/meson-gxl-s905l3b-b860.dts
+          grep -q 'S905L3BS' arch/arm/mach-meson/board-info.c
           grep -q 'b860_android.o' cmd/Makefile
           grep -q 'B860-ANDROID-START' cmd/b860_android.c
           grep -q 'B860-ANDROID-DTB' cmd/b860_android.c
