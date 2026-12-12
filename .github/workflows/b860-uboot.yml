@@ -76,6 +76,8 @@ jobs:
           grep -q '^CONFIG_CMD_BOOTI=y' .config
           grep -q '^CONFIG_CMD_FAT=y' .config
           grep -q '^CONFIG_CMD_EXT4=y' .config
+          grep -q '^VERSION = 2026' Makefile
+          grep -q '^PATCHLEVEL = 12' Makefile
           grep -q '^CONFIG_ADC=y' .config
           grep -q '^CONFIG_CMD_ADC=y' .config
           grep -q '^CONFIG_SARADC_MESON=y' .config
@@ -126,6 +128,7 @@ jobs:
           grep -q '^CONFIG_ADC=y' .config
           grep -q '^CONFIG_CMD_ADC=y' .config
           grep -q '^CONFIG_SARADC_MESON=y' .config
+          strings u-boot.bin | grep -q 'U-Boot 2026.12' || { echo 'ERROR: version banner not 2026.12'; exit 1; }
           sha256sum u-boot.bin
           xxd -l 8 u-boot.bin
           strings u-boot.bin | grep -m2 -E 'U-Boot 20|b860-gxlx' || true
