@@ -2,6 +2,7 @@
 """B860AV3.2-T: build hook for the bootandroid command and AArch32 boot fix.
 
 1) cmd/Makefile: build cmd/b860_android.o.
+   Top-level Makefile: report version 2026.12 instead of 2020.07.
 2) arch/arm/cpu/armv8/transition.S: replace U-Boot's WEAK no-op
    armv8_el2_to_aarch32 (a bare 'ret') with the Amlogic vendor sequence from
    android-tv-11.0.0_r1 a32_kernel_pre_entry.S.  The stock boot_jump_linux()
@@ -21,7 +22,13 @@ import sys
 
 MAKEFILE = Path('cmd/Makefile')
 TRANS = Path('arch/arm/cpu/armv8/transition.S')
+TOPMK = Path('Makefile')
 MARK = 'B860 AArch32 HYP entry'
+
+# U-Boot builds UBOOTVERSION as VERSION.PATCHLEVEL[.SUBLEVEL]; a non-empty
+# SUBLEVEL (even 0) would print 2026.12.0, so keep it empty for 2026.12.
+VER_OLD = 'VERSION = 2020\nPATCHLEVEL = 07\nSUBLEVEL =\nEXTRAVERSION =\n'
+VER_NEW = 'VERSION = 2026\nPATCHLEVEL = 12\nSUBLEVEL =\nEXTRAVERSION =\n'
 
 MK_OLD = 'obj-y += boot.o\n'
 MK_NEW = 'obj-y += boot.o\nobj-y += b860_android.o\n'
@@ -65,7 +72,7 @@ TRANS_NEW = (
 
 
 def main():
-    for p in (MAKEFILE, TRANS):
+    for p in (MAKEFILE, TRANS, TOPMK):
         if not p.exists():
             print('ERROR: %s not found' % p, file=sys.stderr)
             return 1
@@ -89,6 +96,16 @@ def main():
             return 1
         TRANS.write_text(tr.replace(TRANS_OLD, TRANS_NEW, 1))
         print('transition.S: installed strong AArch32 HYP entry')
+
+    top = TOPMK.read_text()
+    if 'VERSION = 2026' in top:
+        print('Makefile: version already 2026.12')
+    else:
+        if VER_OLD not in top:
+            print('ERROR: top-level Makefile version block not found', file=sys.stderr)
+            return 1
+        TOPMK.write_text(top.replace(VER_OLD, VER_NEW, 1))
+        print('Makefile: version set to 2026.12')
     return 0
 
 
