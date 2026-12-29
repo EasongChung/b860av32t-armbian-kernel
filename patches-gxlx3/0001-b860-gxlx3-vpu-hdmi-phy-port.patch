@@ -1,0 +1,370 @@
+--- a/drivers/gpu/drm/meson/meson_drv.h
++++ b/drivers/gpu/drm/meson/meson_drv.h
+@@ -8,6 +8,7 @@
+ #define __MESON_DRV_H
+ 
+ #include <linux/device.h>
++#include <linux/printk.h>
+ #include <linux/of.h>
+ #include <linux/regmap.h>
+ 
+@@ -22,6 +23,7 @@
+ 	VPU_COMPATIBLE_GXL  = 1,
+ 	VPU_COMPATIBLE_GXM  = 2,
+ 	VPU_COMPATIBLE_G12A = 3,
++	VPU_COMPATIBLE_GXLX3 = 4,
+ };
+ 
+ enum {
+@@ -43,6 +45,7 @@
+ struct meson_drm {
+ 	struct device *dev;
+ 	enum vpu_compatible compat;
++	unsigned int soc_major_id; /* AO_SEC_SOCINFO major, 0x3f = GXLX3 */
+ 	void __iomem *io_base;
+ 	struct regmap *hhi;
+ 	int vsync_irq;
+@@ -182,4 +185,18 @@
+ 	return priv->compat == family;
+ }
+ 
++/* B860AV3.2-T / GXLX3 (0x3f) bring-up controls (bootargs):
++ *   b860_gxlx3_skip_vclk=1  skip HDMI PLL programming
++ *   b860_gxlx3_skip_venc=1  skip ENCP/ENCI mode programming
++ *   b860_gxlx3_skip_phy=1   skip HHI PHY + TOP TMDS programming
++ * All default to 0 (normal path); only consulted when soc_major_id == 0x3f.
++ */
++#define B860_GXLX3_SOC_MAJOR	0x3f
++extern int b860_gxlx3_skip_vclk;
++extern int b860_gxlx3_skip_venc;
++extern int b860_gxlx3_skip_phy;
++
++#define B860_TRACE(fmt, ...) \
++	pr_err("B860-GXLX3: " fmt, ##__VA_ARGS__)
++
+ #endif /* __MESON_DRV_H */
+--- a/drivers/gpu/drm/meson/meson_drv.c
++++ b/drivers/gpu/drm/meson/meson_drv.c
+@@ -11,6 +11,7 @@
+ #include <linux/aperture.h>
+ #include <linux/component.h>
+ #include <linux/module.h>
++#include <linux/mfd/syscon.h>
+ #include <linux/of_graph.h>
+ #include <linux/sys_soc.h>
+ #include <linux/platform_device.h>
+@@ -127,6 +128,37 @@
+ 	return false;
+ }
+ 
++int b860_gxlx3_skip_vclk;
++int b860_gxlx3_skip_venc;
++int b860_gxlx3_skip_phy;
++module_param(b860_gxlx3_skip_vclk, int, 0644);
++module_param(b860_gxlx3_skip_venc, int, 0644);
++module_param(b860_gxlx3_skip_phy, int, 0644);
++
++/* Read AO secure chip-id major (0x3f on ZTE B860AV3.2-T / GXLX3). */
++static unsigned int b860_read_soc_major_id(void)
++{
++	struct device_node *np;
++	struct regmap *regmap;
++	u32 socinfo;
++	int ret;
++
++	np = of_find_compatible_node(NULL, NULL, "amlogic,meson-gx-ao-secure");
++	if (!np || !of_device_is_available(np) ||
++	    !of_property_read_bool(np, "amlogic,has-chip-id")) {
++		of_node_put(np);
++		return 0;
++	}
++	regmap = syscon_node_to_regmap(np);
++	of_node_put(np);
++	if (IS_ERR(regmap))
++		return 0;
++	ret = regmap_read(regmap, 0xe0, &socinfo);
++	if (ret < 0 || !socinfo)
++		return 0;
++	return (socinfo >> 24) & 0xff;
++}
++
+ static const struct regmap_config meson_regmap_config = {
+ 	.reg_bits       = 32,
+ 	.val_bits       = 32,
+@@ -292,6 +324,11 @@
+ 
+ 	/* Hardware Initialization */
+ 
++	priv->soc_major_id = b860_read_soc_major_id();
++	if (priv->soc_major_id == B860_GXLX3_SOC_MAJOR) {
++		B860_TRACE("VPU/HDMI GXLX3 port active (chip-id 0x3f, compat=%d)\n",
++			   priv->compat);
++	}
+ 	meson_vpu_init(priv);
+ 	meson_venc_init(priv);
+ 	meson_vpp_init(priv);
+@@ -542,6 +579,11 @@
+ 	.afbcd_ops = &meson_afbcd_g12a_ops,
+ };
+ 
++/* GXLX3 / S905L3SB (AO chip-id major 0x3f): GXL VPU layout + GXLX3 HDMI/PLL. */
++static struct meson_drm_match_data meson_drm_gxlx3_data = {
++	.compat = VPU_COMPATIBLE_GXLX3,
++};
++
+ static const struct of_device_id dt_match[] = {
+ 	{ .compatible = "amlogic,meson-gxbb-vpu",
+ 	  .data       = (void *)&meson_drm_gxbb_data },
+@@ -551,6 +593,8 @@
+ 	  .data       = (void *)&meson_drm_gxm_data },
+ 	{ .compatible = "amlogic,meson-g12a-vpu",
+ 	  .data       = (void *)&meson_drm_g12a_data },
++	{ .compatible = "amlogic,meson-gxlx3-vpu",
++	  .data       = (void *)&meson_drm_gxlx3_data },
+ 	{}
+ };
+ MODULE_DEVICE_TABLE(of, dt_match);
+--- a/drivers/gpu/drm/meson/meson_dw_hdmi.c
++++ b/drivers/gpu/drm/meson/meson_dw_hdmi.c
+@@ -472,6 +472,13 @@
+ 		readl_relaxed(priv->io_base + _REG(VPU_HDMI_SETTING));
+ 	bool mode_is_420 = false;
+ 
++	B860_TRACE("dw_hdmi_phy_init ENTER mode=%s clock=%d skip=%d\n",
++		   mode->name, mode->clock,
++		   priv->soc_major_id == B860_GXLX3_SOC_MAJOR ?
++		   b860_gxlx3_skip_phy : 0);
++	if (priv->soc_major_id == B860_GXLX3_SOC_MAJOR && b860_gxlx3_skip_phy)
++		return 0;
++
+ 	DRM_DEBUG_DRIVER("\"%s\" div%d\n", mode->name,
+ 			 mode->clock > 340000 ? 40 : 10);
+ 
+@@ -499,7 +506,9 @@
+ 	dw_hdmi->data->top_write(dw_hdmi, HDMITX_TOP_TMDS_CLK_PTTN_CNTL, 0x2);
+ 
+ 	/* Setup PHY parameters */
++	B860_TRACE("before meson_hdmi_phy_setup_mode (HHI 0x3a0/0x3a4/0x3ac)\n");
+ 	meson_hdmi_phy_setup_mode(dw_hdmi, mode, mode_is_420);
++	B860_TRACE("after meson_hdmi_phy_setup_mode\n");
+ 
+ 	/* Disable clock, fifo, fifo_wr */
+ 	regmap_update_bits(priv->hhi, HHI_HDMI_PHY_CNTL1, 0xf, 0);
+@@ -509,9 +518,11 @@
+ 	msleep(100);
+ 
+ 	/* Reset PHY 3 times in a row */
++	B860_TRACE("before phy_reset x3\n");
+ 	meson_dw_hdmi_phy_reset(dw_hdmi);
+ 	meson_dw_hdmi_phy_reset(dw_hdmi);
+ 	meson_dw_hdmi_phy_reset(dw_hdmi);
++	B860_TRACE("after phy_reset x3\n");
+ 
+ 	/* Temporary Disable VENC video stream */
+ 	if (priv->venc.hdmi_use_enci)
+@@ -701,12 +712,30 @@
+ 	.cntl1_init = PHY_CNTL1_INIT,
+ };
+ 
++/*
++ * GXLX3 (S905L3SB, chip-id 0x3f): G12A-style directly mapped
++ * HDMI TOP/DWC windows (0xda808000 / 0xda800000) with the GXL
++ * PHY init sequence and GXLX3 PLL table (vendor P_HHI_HDMI_PLL_CNTL
++ * 0x330204f7). See meson_vclk.c.
++ */
++static const struct meson_dw_hdmi_data meson_dw_hdmi_gxlx3_data = {
++	.top_read = dw_hdmi_gx_top_read,
++	.top_write = dw_hdmi_gx_top_write,
++	.dwc_read = dw_hdmi_gx_dwc_read,
++	.dwc_write = dw_hdmi_gx_dwc_write,
++	.cntl0_init = 0x0,
++	.cntl1_init = PHY_CNTL1_INIT,
++};
++
+ static void meson_dw_hdmi_init(struct meson_dw_hdmi *meson_dw_hdmi)
+ {
+ 	struct meson_drm *priv = meson_dw_hdmi->priv;
+ 
++	B860_TRACE("meson_dw_hdmi_init ENTER hdmitx=%p soc_major=0x%x\n",
++		   meson_dw_hdmi->hdmitx, meson_dw_hdmi->soc_major_id);
+ 	/* Enable clocks */
+ 	regmap_update_bits(priv->hhi, HHI_HDMI_CLK_CNTL, 0xffff, 0x100);
++	B860_TRACE("after HHI_HDMI_CLK_CNTL=0x100\n");
+ 
+ 	/* Bring HDMITX MEM output of power down */
+ 	regmap_update_bits(priv->hhi, HHI_MEM_PD_REG0, 0xff << 8, 0);
+@@ -742,8 +771,12 @@
+ 	meson_dw_hdmi->data->top_write(meson_dw_hdmi, HDMITX_TOP_BIST_CNTL, BIT(12));
+ 
+ 	/* Setup PHY */
++	B860_TRACE("before PHY_CNTL1=0x%x PHY_CNTL0=0x%x\n",
++		   meson_dw_hdmi->data->cntl1_init,
++		   meson_dw_hdmi->data->cntl0_init);
+ 	regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL1, meson_dw_hdmi->data->cntl1_init);
+ 	regmap_write(priv->hhi, HHI_HDMI_PHY_CNTL0, meson_dw_hdmi->data->cntl0_init);
++	B860_TRACE("meson_dw_hdmi_init DONE\n");
+ 
+ 	/* Enable HDMI-TX Interrupt */
+ 	meson_dw_hdmi->data->top_write(meson_dw_hdmi, HDMITX_TOP_INTR_STAT_CLR,
+@@ -886,7 +919,8 @@
+ 
+ 	if (dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-gxl-dw-hdmi") ||
+ 	    dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-gxm-dw-hdmi") ||
+-	    dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-g12a-dw-hdmi"))
++	    dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-g12a-dw-hdmi") ||
++	    dw_hdmi_is_compatible(meson_dw_hdmi, "amlogic,meson-gxlx3-dw-hdmi"))
+ 		dw_plat_data->use_drm_infoframe = true;
+ 
+ 	platform_set_drvdata(pdev, meson_dw_hdmi);
+@@ -973,6 +1007,8 @@
+ 	  .data = &meson_dw_hdmi_gxl_data },
+ 	{ .compatible = "amlogic,meson-g12a-dw-hdmi",
+ 	  .data = &meson_dw_hdmi_g12a_data },
++	{ .compatible = "amlogic,meson-gxlx3-dw-hdmi",
++	  .data = &meson_dw_hdmi_gxlx3_data },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, meson_dw_hdmi_of_table);
+--- a/drivers/gpu/drm/meson/meson_vclk.c
++++ b/drivers/gpu/drm/meson/meson_vclk.c
+@@ -108,6 +108,13 @@
+ #define HDMI_PLL_RESET		BIT(28)
+ #define HDMI_PLL_RESET_G12A	BIT(29)
+ #define HDMI_PLL_LOCK		BIT(31)
++/* Vendor-measured HDMI PLL control on ZTE B860AV3.2-T (GXLX3, 0x3f):
++ *  idle/standby: 0x330204f7 (P_HHI_HDMI_PLL_CNTL at boot)
++ *  active: 0xb3000400 | m   (1080p60: 0xb30004f7, 480p60: 0xb30004b4)
++ *  GXL uses 0x40000200 | m; same m encoding, different control bits.
++ */
++#define B860_GXLX3_HDMI_PLL_IDLE	0x330204f7
++#define B860_GXLX3_HDMI_PLL_BASE	0xb3000400
+ #define HDMI_PLL_LOCK_G12A	(3 << 30)
+ 
+ #define FREQ_1000_1001(_freq)	DIV_ROUND_CLOSEST_ULL((_freq) * 1000ULL, 1001ULL)
+@@ -254,9 +261,32 @@
+ 		/* Poll for lock bit */
+ 		regmap_read_poll_timeout(priv->hhi, HHI_HDMI_PLL_CNTL, val,
+ 					 (val & HDMI_PLL_LOCK), 10, 0);
++	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXLX3)) {
++		/* Vendor 4.9 gxlx3 hdmitx20: P_HHI_HDMI_PLL_CNTL = 0x330204f7 */
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL,
++			     B860_GXLX3_HDMI_PLL_IDLE);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL2, 0x800cb300);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL3, 0xa6212844);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL4, 0x0c4d000c);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL5, 0x001fa729);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL6, 0x01a31500);
++		regmap_update_bits(priv->hhi, HHI_HDMI_PLL_CNTL,
++				   HDMI_PLL_RESET, HDMI_PLL_RESET);
++		regmap_update_bits(priv->hhi, HHI_HDMI_PLL_CNTL,
++				   HDMI_PLL_RESET, 0);
++		B860_TRACE("cvbs PLL_CNTL=0x%x written\n",
++			   B860_GXLX3_HDMI_PLL_IDLE);
++		regmap_read_poll_timeout(priv->hhi, HHI_HDMI_PLL_CNTL, val,
++					 (val & HDMI_PLL_LOCK), 10, 100000);
+ 	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+ 		   meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL)) {
+-		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL, 0x4000027b);
++		if (priv->soc_major_id == B860_GXLX3_SOC_MAJOR) {
++			regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL,
++				     B860_GXLX3_HDMI_PLL_IDLE);
++			B860_TRACE("GXL-compat 0x3f cvbs PLL_CNTL=0x%x\n",
++				   B860_GXLX3_HDMI_PLL_IDLE);
++		} else
++			regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL, 0x4000027b);
+ 		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL2, 0x800cb300);
+ 		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL3, 0xa6212844);
+ 		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL4, 0x0c4d000c);
+@@ -513,9 +543,31 @@
+ 		/* Poll for lock bit */
+ 		regmap_read_poll_timeout(priv->hhi, HHI_HDMI_PLL_CNTL,
+ 					 val, (val & HDMI_PLL_LOCK), 10, 0);
++	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXLX3)) {
++		B860_TRACE("GXLX3 pll_set m=0x%x frac=0x%x od=%u/%u/%u\n",
++			   m, frac, od1, od2, od3);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL,
++			     B860_GXLX3_HDMI_PLL_BASE | m);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL2, 0x800cb000 | frac);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL3, 0x860f30c4);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL4, 0x0c8e0000);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL5, 0x001fa729);
++		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL6, 0x01a31500);
++		regmap_update_bits(priv->hhi, HHI_HDMI_PLL_CNTL,
++				   HDMI_PLL_RESET, HDMI_PLL_RESET);
++		regmap_update_bits(priv->hhi, HHI_HDMI_PLL_CNTL,
++				   HDMI_PLL_RESET, 0);
++		regmap_read_poll_timeout(priv->hhi, HHI_HDMI_PLL_CNTL, val,
++					 (val & HDMI_PLL_LOCK), 10, 100000);
+ 	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+ 		   meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL)) {
+-		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL, 0x40000200 | m);
++		if (priv->soc_major_id == B860_GXLX3_SOC_MAJOR) {
++			B860_TRACE("GXL-compat 0x3f pll_set m=0x%x frac=0x%x\n",
++				   m, frac);
++			regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL,
++				     B860_GXLX3_HDMI_PLL_BASE | m);
++		} else
++			regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL, 0x40000200 | m);
+ 		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL2, 0x800cb000 | frac);
+ 		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL3, 0x860f30c4);
+ 		regmap_write(priv->hhi, HHI_HDMI_PLL_CNTL4, 0x0c8e0000);
+@@ -834,6 +886,13 @@
+ {
+ 	unsigned int m = 0, frac = 0;
+ 
++	B860_TRACE("meson_vclk_set ENTER pll_base=%llu od=%u/%u/%u vid_div=%u vclk_div=%u\n",
++		   pll_base_freq, od1, od2, od3, vid_pll_div, vclk_div);
++	if (priv->soc_major_id == B860_GXLX3_SOC_MAJOR && b860_gxlx3_skip_vclk) {
++		B860_TRACE("SKIP vclk (b860_gxlx3_skip_vclk=1)\n");
++		return;
++	}
++
+ 	/* Set HDMI-TX sys clock */
+ 	regmap_update_bits(priv->hhi, HHI_HDMI_CLK_CNTL,
+ 			   CTS_HDMI_SYS_SEL_MASK, 0);
+@@ -862,7 +921,8 @@
+ 		}
+ 
+ 		meson_hdmi_pll_set_params(priv, m, frac, od1, od2, od3);
+-	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
++	} else if (meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXLX3) ||
++		   meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXM) ||
+ 		   meson_vpu_is_compatible(priv, VPU_COMPATIBLE_GXL)) {
+ 		switch (pll_base_freq) {
+ 		case 2970000000:
+--- a/drivers/gpu/drm/meson/meson_encoder_hdmi.c
++++ b/drivers/gpu/drm/meson/meson_encoder_hdmi.c
+@@ -236,11 +236,21 @@
+ 	} else if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYVY8_1X16)
+ 		ycrcb_map = VPU_HDMI_OUTPUT_CRYCB;
+ 
++	B860_TRACE("encoder_hdmi_atomic_enable ENTER mode=%s vic=%d skip_venc=%d\n",
++		   mode->name, vic,
++		   priv->soc_major_id == B860_GXLX3_SOC_MAJOR ?
++		   b860_gxlx3_skip_venc : 0);
++
+ 	/* VENC + VENC-DVI Mode setup */
+-	meson_venc_hdmi_mode_set(priv, vic, ycrcb_map, yuv420_mode, mode);
++	if (priv->soc_major_id == B860_GXLX3_SOC_MAJOR && b860_gxlx3_skip_venc)
++		B860_TRACE("SKIP meson_venc_hdmi_mode_set\n");
++	else
++		meson_venc_hdmi_mode_set(priv, vic, ycrcb_map, yuv420_mode, mode);
++	B860_TRACE("after VENC mode_set\n");
+ 
+ 	/* VCLK Set clock */
+ 	meson_encoder_hdmi_set_vclk(encoder_hdmi, mode);
++	B860_TRACE("after VCLK set\n");
+ 
+ 	if (encoder_hdmi->output_bus_fmt == MEDIA_BUS_FMT_UYYVYY8_0_5X24)
+ 		/* Setup YUV420 to HDMI-TX, no 10bit diphering */
+--- a/drivers/gpu/drm/meson/meson_crtc.c
++++ b/drivers/gpu/drm/meson/meson_crtc.c
+@@ -131,6 +131,8 @@
+ 		return;
+ 	}
+ 
++	pr_err("B860-GXLX3: meson_crtc_atomic_enable ENTER %dx%d\n",
++	       crtc_state->mode.hdisplay, crtc_state->mode.vdisplay);
+ 	/* Enable VPP Postblend */
+ 	writel(crtc_state->mode.hdisplay,
+ 	       priv->io_base + _REG(VPP_POSTBLEND_H_SIZE));

@@ -1,0 +1,95 @@
+name: build-kernel-6.18-gxlx3-hdmi
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'patches-gxlx3/**'
+      - 'config-6.18.67-ophub'
+      - '.github/workflows/build-gxlx3.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            dwarves rsync kmod cpio xz-utils zstd file patch
+
+      - name: Fetch codesnas linux-6.18.y (with ophub GXLX2 HDMI patch)
+        run: |
+          git clone --depth 1 https://github.com/codesnas/linux-6.18.y.git linux-src
+          echo "KSRC=$PWD/linux-src" >> $GITHUB_ENV
+          echo "SHA7=${GITHUB_SHA::7}" >> $GITHUB_ENV
+          cd linux-src
+          head -5 Makefile
+          echo "vpu files:"
+          ls drivers/gpu/drm/meson/meson_dw_hdmi.c drivers/gpu/drm/meson/meson_vclk.c
+
+      - name: Apply ophub 6.18.67 config
+        run: |
+          cp config-6.18.67-ophub $KSRC/.config
+          cd $KSRC
+          make olddefconfig
+          scripts/config -d DEBUG_INFO_BTF -d DEBUG_INFO_BTF_MODULES
+          make olddefconfig
+          grep -E '^CONFIG_(DRM_MESON|DRM_MESON_DW_HDMI|FRAMEBUFFER_CONSOLE|DEBUG_INFO)' .config | sort
+
+      - name: Apply B860 GXLX3 VPU/HDMI PHY port patch
+        run: |
+          cd $KSRC
+          P=$GITHUB_WORKSPACE/patches-gxlx3/0001-b860-gxlx3-vpu-hdmi-phy-port.patch
+          patch -p1 --dry-run --fuzz=0 < "$P"
+          patch -p1 --fuzz=0 < "$P"
+          grep -n "B860_GXLX3_HDMI_PLL_BASE\|B860_TRACE\|VPU_COMPATIBLE_GXLX3" \
+            drivers/gpu/drm/meson/meson_vclk.c \
+            drivers/gpu/drm/meson/meson_drv.c \
+            drivers/gpu/drm/meson/meson_drv.h
+
+      - name: Build Image and modules
+        run: |
+          cd $KSRC
+          make -j$(nproc) Image modules LOCALVERSION=-b860gxlx3
+
+      - name: Stage artifacts
+        run: |
+          cd $KSRC
+          OUT=$GITHUB_WORKSPACE/out
+          mkdir -p "$OUT"
+          REL=$(make -s kernelrelease LOCALVERSION=-b860gxlx3)
+          echo "final REL=$REL"
+          cp arch/arm64/boot/Image "$OUT/vmlinuz-$REL"
+          cp .config "$OUT/config-$REL"
+          cp System.map "$OUT/System.map-$REL"
+          make -s modules_install INSTALL_MOD_PATH="$OUT/modroot" LOCALVERSION=-b860gxlx3
+          cd "$OUT/modroot/lib/modules"
+          tar -czf "$OUT/modules-$REL.tar.gz" "$REL"
+
+      - name: Report
+        run: |
+          cd $GITHUB_WORKSPACE/out
+          ls -lh
+          file vmlinuz-*
+          strings vmlinuz-* | grep -m1 "Linux version" || true
+          strings vmlinuz-* | grep -m3 "B860-GXLX3" || true
+          stat -c '%n %s' vmlinuz-* modules-*.tar.gz config-* System.map-*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-6.18-gxlx3-r${{ github.run_number }}-${GITHUB_SHA::7}
+          path: |
+            out/vmlinuz-*
+            out/config-*
+            out/System.map-*
+            out/modules-*.tar.gz
+          retention-days: 30
+          if-no-files-found: error
