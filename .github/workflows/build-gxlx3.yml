@@ -85,7 +85,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: kernel-6.18-gxlx3-r${{ github.run_number }}-${GITHUB_SHA::7}
+          name: kernel-6.18-gxlx3-r${{ github.run_number }}
           path: |
             out/vmlinuz-*
             out/config-*
